@@ -30,12 +30,17 @@ public:
           body_(dry_mass, inertia, position, velocity, rotation, rot_vel) {}
 
     Scalar time() const { return time_; }
+    Status set_time(Scalar time) {
+        if (!scalar_isfinite(time) || time < Scalar(0)) return Status::invalid_argument;
+        time_ = time;
+        return Status::ok;
+    }
     Scalar dry_mass() const { return dry_mass_; }
     RigidBody& rigid_body() { return body_; }
     const RigidBody& rigid_body() const { return body_; }
 
     Status set_dry_mass(Scalar dry_mass) {
-        if (dry_mass <= Scalar(0)) {
+        if (!scalar_isfinite(dry_mass) || dry_mass <= Scalar(0)) {
             return Status::invalid_argument;
         }
         dry_mass_ = dry_mass;
@@ -46,6 +51,11 @@ public:
         if (actor == nullptr) {
             return Status::invalid_argument;
         }
+        for (const auto& mount : actors_) {
+            if (mount.actor == actor) {
+                return Status::ok;
+            }
+        }
         return actors_.push_back({actor, position});
     }
 
@@ -54,23 +64,31 @@ public:
     }
 
     Status step(Scalar dt, TelemetrySink* telemetry = nullptr) {
-        if (dt <= Scalar(0)) {
+        if (!scalar_isfinite(dt) || dt <= Scalar(0)) {
             return Status::invalid_argument;
         }
+        const Status state_status = body_.validate();
+        if (!ok(state_status)) return state_status;
 
         time_ += dt;
 
         Scalar actor_mass = Scalar(0);
         for (auto& mount : actors_) {
             mount.actor->update(body_, time_);
-            actor_mass += mount.actor->mass();
+            const Scalar mass = mount.actor->mass();
+            if (!scalar_isfinite(mass)) return Status::non_finite;
+            actor_mass += mass;
         }
 
-        body_.set_mass(dry_mass_ + actor_mass);
+        const Status mass_status = body_.set_mass(dry_mass_ + actor_mass);
+        if (!ok(mass_status)) return mass_status;
 
         for (auto& mount : actors_) {
-            body_.apply_local_force(mount.actor->force(), mount.position);
-            body_.apply_local_torque(mount.actor->torque());
+            const Vec3 force = mount.actor->force();
+            const Vec3 torque = mount.actor->torque();
+            if (!force.finite() || !torque.finite()) return Status::non_finite;
+            body_.apply_local_force(force, mount.position);
+            body_.apply_local_torque(torque);
         }
 
         body_.apply_force({kGravity * body_.mass(), Scalar(0), Scalar(0)}, {});
@@ -78,9 +96,11 @@ public:
         if (body_.position().x <= Scalar(0)) {
             body_.position().x = Scalar(0);
             body_.velocity() = {};
+            body_.clamp_ground_acceleration();
         }
 
-        body_.update(dt);
+        const Status update_status = body_.update(dt);
+        if (!ok(update_status)) return update_status;
 
         if (telemetry != nullptr) {
             telemetry->record({

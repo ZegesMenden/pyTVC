@@ -163,10 +163,12 @@ class Motor:
             float: The mass of the motor at the given time.
         """
 
-        if time < self._points[0]["time"]:
+        if not self._points:
             return 0.0
-        elif time > self._points[-1]["time"]:
-            return 0.0
+        if time <= self._points[0]["time"]:
+            return self._points[0]["mass"]
+        elif time >= self._points[-1]["time"]:
+            return self._points[-1]["mass"]
         else:
             for i in range(len(self._points) - 1):
                 if self._points[i]["time"] <= time <= self._points[i + 1]["time"]:
@@ -195,3 +197,41 @@ class Motor:
         """
 
         return self._points
+
+
+class MotorCurve(Motor):
+    """In-memory motor table using seconds, newtons, and grams."""
+
+    def __init__(self, file=None):
+        if file is None:
+            self._points = []
+        elif isinstance(file, Motor):
+            self._points = [point.copy() for point in file.getAllPoints()]
+        else:
+            super().__init__(str(file))
+
+    def add_point(self, time: float, thrust: float, mass: float) -> None:
+        if time < 0 or (self._points and time < self._points[-1]["time"]):
+            raise ValueError("motor times must be nonnegative and nondecreasing")
+        self._points.append({"time": time, "thrust": thrust, "mass": mass})
+
+    def size(self) -> int:
+        return len(self._points)
+
+    def empty(self) -> bool:
+        return not self._points
+
+    def GetThrust(self, time: float) -> float:
+        return super().GetThrust(time) if self._points else 0.0
+
+    def GetBurnoutTime(self) -> float:
+        return super().GetBurnoutTime() if self._points else 0.0
+
+    def thrust_at(self, time: float) -> float:
+        return self.GetThrust(time)
+
+    def mass_at(self, time: float) -> float:
+        return self.GetMass(time)
+
+    def burnout_time(self) -> float:
+        return self.GetBurnoutTime()

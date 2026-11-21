@@ -1,54 +1,64 @@
 #pragma once
 
+#if defined(__GNUC__) && defined(__STDC_HOSTED__) && __STDC_HOSTED__ == 0
+// Embedded GCC/Clang provide the elementary math builtins without pulling in
+// the hosted C++ special-function library. They still link to platform libm
+// when an operation cannot be inlined.
+#define PYTVC_MATH(name) __builtin_##name
+#else
+#include <cmath>
+#define PYTVC_MATH(name) std::name
+#endif
+
 #include "pytvc/config.hpp"
 
 namespace pytvc {
 
 inline Scalar scalar_sqrt(Scalar value) {
 #if PYTVC_SCALAR_DOUBLE
-    return sqrt(value);
+    return PYTVC_MATH(sqrt)(value);
 #else
-    return sqrtf(value);
+    return PYTVC_MATH(sqrtf)(value);
 #endif
 }
 
 inline Scalar scalar_sin(Scalar value) {
 #if PYTVC_SCALAR_DOUBLE
-    return sin(value);
+    return PYTVC_MATH(sin)(value);
 #else
-    return sinf(value);
+    return PYTVC_MATH(sinf)(value);
 #endif
 }
 
 inline Scalar scalar_cos(Scalar value) {
 #if PYTVC_SCALAR_DOUBLE
-    return cos(value);
+    return PYTVC_MATH(cos)(value);
 #else
-    return cosf(value);
+    return PYTVC_MATH(cosf)(value);
 #endif
 }
 
 inline Scalar scalar_acos(Scalar value) {
 #if PYTVC_SCALAR_DOUBLE
-    return acos(value);
+    return PYTVC_MATH(acos)(value);
 #else
-    return acosf(value);
+    return PYTVC_MATH(acosf)(value);
 #endif
 }
 
 inline Scalar scalar_asin(Scalar value) {
 #if PYTVC_SCALAR_DOUBLE
-    return asin(value);
+    return PYTVC_MATH(asin)(value);
 #else
-    return asinf(value);
+    return PYTVC_MATH(asinf)(value);
 #endif
 }
 
 inline Scalar scalar_atan2(Scalar y, Scalar x) {
 #if PYTVC_SCALAR_DOUBLE
-    return atan2(y, x);
+    return PYTVC_MATH(atan2)(y, x);
 #else
-    return atan2f(y, x);
+    return PYTVC_MATH(atan2f)(y, x);
 #endif
 }
 
@@ -61,6 +71,12 @@ inline Scalar clamp(Scalar value, Scalar low, Scalar high) {
     }
     return value;
 }
+
+inline bool scalar_isfinite(Scalar value) {
+    return PYTVC_MATH(isfinite)(value);
+}
+
+#undef PYTVC_MATH
 
 struct Vec3 {
     Scalar x = Scalar(0);
@@ -129,6 +145,8 @@ struct Vec3 {
     Scalar len() const {
         return scalar_sqrt(mag2());
     }
+
+    bool finite() const { return scalar_isfinite(x) && scalar_isfinite(y) && scalar_isfinite(z); }
 
     Vec3 normalized() const {
         const Scalar m2 = mag2();
@@ -219,6 +237,8 @@ struct Quat {
     Scalar len() const {
         return scalar_sqrt(mag2());
     }
+
+    bool finite() const { return scalar_isfinite(w) && scalar_isfinite(x) && scalar_isfinite(y) && scalar_isfinite(z); }
 
     Quat normalized() const {
         const Scalar m2 = mag2();

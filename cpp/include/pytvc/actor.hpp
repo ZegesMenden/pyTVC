@@ -51,6 +51,7 @@ public:
         if (!ok(status)) {
             return status;
         }
+        mass_kg_ += motor->mass_at(Scalar(0)) / Scalar(1000);
         return ignition_times_.push_back(Scalar(-1));
     }
 
@@ -68,8 +69,9 @@ public:
 
         for (std::size_t i = 0; i < motors_.size(); ++i) {
             const Scalar ignition_time = ignition_times_[i];
-            const Scalar motor_time = ignition_time == Scalar(-1) ? Scalar(0) : time - ignition_time;
-            thrust += motors_[i]->thrust_at(motor_time);
+            const bool ignited = ignition_time != Scalar(-1) && time >= ignition_time;
+            const Scalar motor_time = ignited ? time - ignition_time : Scalar(0);
+            if (ignited) thrust += motors_[i]->thrust_at(motor_time);
             mass_g += motors_[i]->mass_at(motor_time);
         }
 
@@ -133,6 +135,7 @@ public:
         if (!ok(status)) {
             return status;
         }
+        mass_kg_ += motor->mass_at(Scalar(0)) / Scalar(1000);
         return ignition_times_.push_back(Scalar(-1));
     }
 
@@ -162,8 +165,9 @@ public:
 
         for (std::size_t i = 0; i < motors_.size(); ++i) {
             const Scalar ignition_time = ignition_times_[i];
-            const Scalar motor_time = ignition_time == Scalar(-1) ? Scalar(0) : time - ignition_time;
-            thrust += motors_[i]->thrust_at(motor_time);
+            const bool ignited = ignition_time != Scalar(-1) && time >= ignition_time;
+            const Scalar motor_time = ignited ? time - ignition_time : Scalar(0);
+            if (ignited) thrust += motors_[i]->thrust_at(motor_time);
             mass_g += motors_[i]->mass_at(motor_time);
         }
 
@@ -248,6 +252,8 @@ public:
     Scalar body_angle() const { return body_angle_; }
     const Vec3& last_lift_body() const { return lift_body_; }
     const Vec3& last_drag_body() const { return drag_body_; }
+    const AeroCoefficientModel* coefficients() const { return coefficients_; }
+    void set_coefficients(const AeroCoefficientModel* coefficients) { coefficients_ = coefficients; }
 
     void set_position(const Vec3& position) {
         position_ = position;
@@ -345,7 +351,7 @@ public:
         Scalar radial_distance,
         std::size_t fin_count,
         Scalar initial_offset = Scalar(0)) {
-        if (fin_count > MaxFins || fin_count == 0) {
+        if (fin_count > MaxFins || fin_count == 0 || !scalar_isfinite(area) || area < Scalar(0)) {
             return Status::invalid_argument;
         }
         position_ = position;
@@ -405,7 +411,9 @@ public:
         Scalar rotation_damping_coefficient,
         Scalar rotational_inertia,
         Scalar initial_absolute_rate = Scalar(0)) {
-        if (!(rotation_damping_coefficient >= Scalar(0)) || !(rotational_inertia > Scalar(0))) {
+        if (!scalar_isfinite(rotation_damping_coefficient) || !scalar_isfinite(rotational_inertia)
+            || !scalar_isfinite(initial_absolute_rate)
+            || !(rotation_damping_coefficient >= Scalar(0)) || !(rotational_inertia > Scalar(0))) {
             return Status::invalid_argument;
         }
 
@@ -432,6 +440,8 @@ public:
     Scalar bearing_torque() const { return bearing_torque_; }
 
     void update(const RigidBody& body, Scalar time) override {
+        const Scalar body_roll_rate = body.rotation().conjugate().rotate(body.rot_vel()).x;
+        relative_rate_ = absolute_rate_ - body_roll_rate;
         const Vec3 relative_angular_velocity{relative_rate_, Scalar(0), Scalar(0)};
         for (auto& fin : this->fins_) {
             fin.set_additional_velocity_body(
@@ -439,10 +449,7 @@ public:
         }
         FinCan<MaxFins>::update(body, time);
 
-        const Scalar body_roll_rate = body.rotation().conjugate().rotate(body.rot_vel()).x;
-        const Scalar previous_relative_rate = has_updated_
-            ? relative_rate_
-            : absolute_rate_ - body_roll_rate;
+        const Scalar previous_relative_rate = relative_rate_;
         const Scalar dt = time > last_update_time_ ? time - last_update_time_ : Scalar(0);
 
         aerodynamic_torque_ = Scalar(0);
@@ -476,7 +483,7 @@ public:
                 aerodynamic_torque += radial_position.cross(fin.force()).x;
             }
         }
-        total += Vec3{roll_coefficient_ * aerodynamic_torque, Scalar(0), Scalar(0)};
+        total += Vec3{roll_coefficient_ * aerodynamic_torque - bearing_torque_, Scalar(0), Scalar(0)};
         return total;
     }
 
@@ -522,9 +529,11 @@ public:
           max_angle_(max_angle) {}
 
     const Vec3& position() const { return position_; }
+    void set_position(const Vec3& position) { position_ = position; }
     Scalar angle() const { return angle_; }
     Scalar body_angle() const { return body_angle_; }
     const Vec3& last_drag() const { return last_drag_; }
+    bool has_aero_sample() const { return has_aero_sample_; }
 
     void set_angle(Scalar angle) {
         angle_ = clamp(angle, Scalar(0), max_angle_);
@@ -534,6 +543,7 @@ public:
         force_ = {};
         torque_ = {};
         last_drag_ = {};
+        has_aero_sample_ = false;
 
         if (coefficients_ == nullptr || area_ <= Scalar(0)) {
             return;
@@ -558,9 +568,11 @@ public:
         }
 
         const Vec3 drag_direction = brake_velocity.normalized() * Scalar(-1);
-        const Scalar cd = coefficients_->drag_coefficient(angle_, flow_speed, body);
+        const Scalar raw_cd = coefficients_->drag_coefficient(angle_, flow_speed, body);
+        const Scalar cd = raw_cd > Scalar(0) ? raw_cd : Scalar(0);
         const Scalar drag_mag = Scalar(0.5) * kSeaLevelAirDensity * flow_speed * flow_speed * effective_area * cd;
         const Vec3 drag_fin_frame = drag_direction * drag_mag;
+        has_aero_sample_ = true;
         last_drag_ = brake_rotation.rotate(drag_fin_frame);
         force_ = last_drag_;
     }
@@ -583,6 +595,7 @@ private:
     Vec3 force_{};
     Vec3 torque_{};
     Vec3 last_drag_{};
+    bool has_aero_sample_ = false;
 };
 
 template <std::size_t MaxBrakes>
@@ -599,7 +612,8 @@ public:
         std::size_t brake_count,
         Scalar initial_offset = Scalar(0),
         Scalar max_angle = Scalar(60) * kPi / Scalar(180)) {
-        if (brake_count > MaxBrakes || brake_count == 0) {
+        if (brake_count > MaxBrakes || brake_count == 0 || !scalar_isfinite(area)
+            || area <= Scalar(0) || !scalar_isfinite(max_angle) || max_angle <= Scalar(0)) {
             return Status::invalid_argument;
         }
         position_ = position;
@@ -669,6 +683,7 @@ public:
     void update(const RigidBody& body, Scalar) override {
         lift_ = {};
         drag_ = {};
+        force_body_ = {};
 
         if (coefficients_ == nullptr || pressure_ == nullptr || area_ == nullptr) {
             return;
@@ -700,14 +715,19 @@ public:
         if (v_perp.len() > Scalar(1e-12) && lift_mag != Scalar(0)) {
             lift_ = v_perp.normalized() * -lift_mag;
         }
+        force_body_ = body.rotation().conjugate().rotate(lift_ + drag_);
     }
 
     Vec3 force() const override {
-        return lift_ + drag_;
+        return force_body_;
     }
 
     const Vec3& lift() const { return lift_; }
     const Vec3& drag() const { return drag_; }
+    const Vec3& position() const { return position_; }
+    void set_position(const Vec3& position) { position_ = position; }
+    const AeroCoefficientModel* coefficients() const { return coefficients_; }
+    void set_coefficients(const AeroCoefficientModel* coefficients) { coefficients_ = coefficients; }
 
 private:
     Vec3 position_{};
@@ -716,6 +736,7 @@ private:
     const AreaModel* area_ = nullptr;
     Vec3 lift_{};
     Vec3 drag_{};
+    Vec3 force_body_{};
 };
 
 }  // namespace pytvc

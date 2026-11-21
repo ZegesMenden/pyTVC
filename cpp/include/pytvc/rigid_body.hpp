@@ -34,12 +34,13 @@ public:
     const Vec3& accel() const { return last_accel_; }
 
     Vec3& position() { return position_; }
+    Vec3& inertia() { return inertia_; }
     Vec3& velocity() { return velocity_; }
     Quat& rotation() { return rotation_; }
     Vec3& rot_vel() { return rot_vel_; }
 
     Status set_mass(Scalar mass) {
-        if (mass <= Scalar(0)) {
+        if (!scalar_isfinite(mass) || mass <= Scalar(0)) {
             return Status::invalid_argument;
         }
         mass_ = mass;
@@ -48,7 +49,7 @@ public:
     }
 
     Status set_inertia(const Vec3& inertia) {
-        if (inertia.x == Scalar(0) || inertia.y == Scalar(0) || inertia.z == Scalar(0)) {
+        if (!inertia.finite() || inertia.x <= Scalar(0) || inertia.y <= Scalar(0) || inertia.z <= Scalar(0)) {
             return Status::invalid_argument;
         }
         inertia_ = inertia;
@@ -56,9 +57,7 @@ public:
     }
 
     void apply_torque(const Vec3& torque) {
-        torque_accel_.x += torque.x / inertia_.x;
-        torque_accel_.y += torque.y / inertia_.y;
-        torque_accel_.z += torque.z / inertia_.z;
+        torque_ += torque;
     }
 
     void apply_local_torque(const Vec3& torque) {
@@ -72,9 +71,7 @@ public:
         accel_.z += force.z * inv_mass_;
 
         const Vec3 torque = position.cross(force);
-        torque_accel_.x += torque.x / inertia_.x;
-        torque_accel_.y += torque.y / inertia_.y;
-        torque_accel_.z += torque.z / inertia_.z;
+        torque_ += torque;
     }
 
     void apply_local_force(const Vec3& force, const Vec3& position) {
@@ -85,12 +82,40 @@ public:
 
         const Vec3 local_torque = position.cross(force);
         const Vec3 world_torque = rotation_.rotate(local_torque);
-        torque_accel_.x += world_torque.x / inertia_.x;
-        torque_accel_.y += world_torque.y / inertia_.y;
-        torque_accel_.z += world_torque.z / inertia_.z;
+        torque_ += world_torque;
     }
 
-    void update(Scalar dt) {
+    void clamp_ground_acceleration() {
+        if (accel_.x < Scalar(0)) {
+            accel_.x = Scalar(0);
+        }
+    }
+
+    Status validate() const {
+        if (!scalar_isfinite(mass_) || mass_ <= Scalar(0) || !inertia_.finite()
+            || inertia_.x <= Scalar(0) || inertia_.y <= Scalar(0) || inertia_.z <= Scalar(0)) {
+            return Status::invalid_argument;
+        }
+        if (!position_.finite() || !velocity_.finite() || !rotation_.finite()
+            || !rot_vel_.finite() || !accel_.finite() || !torque_.finite()) {
+            return Status::non_finite;
+        }
+        return Status::ok;
+    }
+
+    Status update(Scalar dt) {
+        if (!scalar_isfinite(dt) || dt <= Scalar(0)) return Status::invalid_argument;
+        const Status state_status = validate();
+        if (!ok(state_status)) return state_status;
+        // Principal inertias are in the body frame; angular velocity and
+        // accumulated torque are in the world frame. Evaluate at step start.
+        const Quat inverse_rotation = rotation_.conjugate();
+        const Vec3 omega_body = inverse_rotation.rotate(rot_vel_);
+        const Vec3 torque_body = inverse_rotation.rotate(torque_);
+        const Vec3 momentum_body = inertia_ * omega_body;
+        const Vec3 alpha_body = (torque_body - omega_body.cross(momentum_body)) / inertia_;
+        const Vec3 alpha_world = rotation_.rotate(alpha_body);
+
         velocity_.x += accel_.x * dt;
         velocity_.y += accel_.y * dt;
         velocity_.z += accel_.z * dt;
@@ -111,13 +136,14 @@ public:
             rotation_ = (dq * rotation_).normalized();
         }
 
-        rot_vel_.x += torque_accel_.x * dt;
-        rot_vel_.y += torque_accel_.y * dt;
-        rot_vel_.z += torque_accel_.z * dt;
+        rot_vel_.x += alpha_world.x * dt;
+        rot_vel_.y += alpha_world.y * dt;
+        rot_vel_.z += alpha_world.z * dt;
 
         last_accel_ = accel_;
-        torque_accel_.zero();
+        torque_.zero();
         accel_.zero();
+        return Status::ok;
     }
 
 private:
@@ -128,7 +154,7 @@ private:
     Vec3 velocity_{};
     Quat rotation_{};
     Vec3 rot_vel_{};
-    Vec3 torque_accel_{};
+    Vec3 torque_{};
     Vec3 accel_{};
     Vec3 last_accel_{};
 };

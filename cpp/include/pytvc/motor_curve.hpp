@@ -53,6 +53,9 @@ public:
     }
 
     Scalar mass_at(Scalar time) const {
+        if (points_.empty()) return Scalar(0);
+        if (time <= points_[0].time) return points_[0].mass;
+        if (time >= points_[points_.size() - 1].time) return points_[points_.size() - 1].mass;
         return interpolate(time, Field::mass);
     }
 

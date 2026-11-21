@@ -55,6 +55,12 @@ except ImportError as exc:  # pragma: no cover - depends on optional build artif
     ) from exc
 
 
+from ._cpp_compat import (
+    Airbrake, AirbrakeCan, Fin, FinCan, Motor, MotorCurve, MotorMount,
+    Rocket, RocketBody, SpinCan, TVCMount,
+)
+from .telemetry import Logger, SimClock, LogEntry, LogFormat, LogTrace
+
 __all__ = [
     "SCALAR_DOUBLE",
     "Actor",
@@ -69,6 +75,7 @@ __all__ = [
     "FinCan",
     "LinkageModel",
     "MotorCurve",
+    "Motor",
     "MotorMount",
     "PressureModel",
     "PythonTelemetrySink",
@@ -85,4 +92,5 @@ __all__ = [
     "TelemetrySink",
     "Vec3",
     "Vector3",
+    "Logger", "SimClock", "LogEntry", "LogFormat", "LogTrace",
 ]

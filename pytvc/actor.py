@@ -120,6 +120,7 @@ class MotorMount(Actor):
             
         self._ignitionTimes = [-1.0] * len(self._motors)
         self._mass = sum(motor.GetMass(0) for motor in self._motors)
+        self._thrustVec = Vector3()
         
     def igniteMotor(self, motor: Motor|int, time: float) -> None:
         """Ignite the specified motor at the given time.
@@ -152,10 +153,21 @@ class MotorMount(Actor):
         self._time = time
         
         # Get the thrust from each motor
-        thrust = sum([motor.GetThrust(self._time - ignitionTime) if ignitionTime != -1 else motor.GetThrust(0) for motor, ignitionTime in zip(self._motors, self._ignitionTimes)])
-        self._mass = sum([motor.GetMass(self._time - ignitionTime) if ignitionTime != -1 else motor.GetMass(0) for motor, ignitionTime in zip(self._motors, self._ignitionTimes)])
+        thrust, self._mass = self._sample_motors(time)
 
         self._thrustVec = Vector3(thrust, 0, 0)
+
+    def _sample_motors(self, time: float) -> tuple[float, float]:
+        thrust = 0.0
+        mass = 0.0
+        for motor, ignition in zip(self._motors, self._ignitionTimes):
+            if ignition == -1.0 or time < ignition:
+                mass += motor.GetMass(0.0)
+            else:
+                motor_time = time - ignition
+                thrust += motor.GetThrust(motor_time)
+                mass += motor.GetMass(motor_time)
+        return thrust, mass
 
     def getForce(self) -> Vector3:
         """Get the force applied by the control actor.
@@ -224,6 +236,7 @@ class TVCMount(MotorMount):
         self._targetAngles: Vector3 = Vector3()
 
         self._mass = sum(motor.GetMass(0) for motor in self._motors)
+        self._thrustVec = Vector3()
 
     def linkageFunction(self, fn: Callable[[RigidBody, float, Vector3], Quaternion]) -> Callable[[RigidBody, float, Vector3], Quaternion]:
         """Set the linkage function for the TVCMount.
@@ -271,8 +284,7 @@ class TVCMount(MotorMount):
         self._time = time
         
         # Get the thrust from each motor
-        thrust = sum([motor.GetThrust(self._time - ignitionTime) if ignitionTime != -1 else motor.GetThrust(0) for motor, ignitionTime in zip(self._motors, self._ignitionTimes)])
-        self._mass = sum([motor.GetMass(self._time - ignitionTime) if ignitionTime != -1 else motor.GetMass(0) for motor, ignitionTime in zip(self._motors, self._ignitionTimes)])
+        thrust, self._mass = self._sample_motors(time)
 
         # Apply the servo transfer function ()
         servoOutput = self._servoTransferFunction(body, self._time, self._targetAngles, thrust, self._mass)
@@ -388,6 +400,8 @@ class Fin(AeroComponent):
     def __init__(self, position: Vector3, dragFunction: Callable[[float, float, RigidBody], float], liftFunction: Callable[[float, float, RigidBody], float], presFunction: Callable[[RigidBody], float], area: float, angle: float):
 
         super().__init__(position, dragFunction, liftFunction, presFunction)
+        if not np.isfinite(area) or area < 0.0:
+            raise ValueError("fin area must be finite and >= 0")
         self._area: float = area
         self._angle: float = 0.0
         self._bodyAngle: float = angle
@@ -396,6 +410,8 @@ class Fin(AeroComponent):
         self.dragForces: list[Vector3] = []
         self.__force: Vector3 = Vector3()
         self.__torque: Vector3 = Vector3()
+        self._lastLiftBody = Vector3()
+        self._lastDragBody = Vector3()
 
     def setAngle(self, angle: float):
         self._angle = angle
@@ -436,6 +452,12 @@ class Fin(AeroComponent):
         
         self.__force = Vector3()
         self.__torque = Vector3()
+        self._lastLiftBody = Vector3()
+        self._lastDragBody = Vector3()
+        if self._area == 0.0:
+            self.liftForces.append(Vector3())
+            self.dragForces.append(Vector3())
+            return
 
         # TODO: add Reynolds number based lookup instead of fixed CL/CD callbacks.
 
@@ -459,6 +481,8 @@ class Fin(AeroComponent):
         finVelocity = finRotation.conjugate().rotate(bodyVelocity)
         flowSpeed = abs(finVelocity)
         if flowSpeed == 0:
+            self.liftForces.append(Vector3())
+            self.dragForces.append(Vector3())
             return
     
         # print(finVelocity)
@@ -484,8 +508,8 @@ class Fin(AeroComponent):
         if abs(angleOfAttack) > 0:
             liftDirection = liftDirection# * np.sign(angleOfAttack)
 
-        # TODO: change this with the actual air density.
-        airDensity = 1.225
+        # The legacy presFunction name supplies air density in kg/m^3.
+        airDensity = self._presFunction(body)
 
         # Find lift and drag
         aeroCoeff = 0.5 * airDensity * (flowSpeed ** 2) * self._area
@@ -502,6 +526,8 @@ class Fin(AeroComponent):
 
         self.liftForces.append(bodyLift)
         self.dragForces.append(bodyDrag)
+        self._lastLiftBody = bodyLift
+        self._lastDragBody = bodyDrag
         
         self.__force = totalForcesBodyFrame
         self.__torque = Vector3()
@@ -526,13 +552,21 @@ class Fin(AeroComponent):
         super().logState(logger, prefix)
         logger.logScalar(prefix + "angle", self._angle)
         logger.logScalar(prefix + "body_angle", self._bodyAngle)
-        logger.logVector(prefix + "lift", self.liftForces[-1] if self.liftForces else Vector3())
-        logger.logVector(prefix + "drag", self.dragForces[-1] if self.dragForces else Vector3())
+        logger.logVector(prefix + "lift", self._lastLiftBody)
+        logger.logVector(prefix + "drag", self._lastDragBody)
+
+    def last_lift_body(self) -> Vector3:
+        return self._lastLiftBody
+
+    def last_drag_body(self) -> Vector3:
+        return self._lastDragBody
 
 class FinCan(Actor):
 
     def __init__(self, position: Vector3, dragFunction: Callable[[float, float, RigidBody], float], liftFunction: Callable[[float, float, RigidBody], float], presFunction: Callable[[RigidBody], float], area: float, radialDistance: float, finCount: int, offsetInitializer: Callable[[], float] = lambda: 0.0):
 
+        if finCount <= 0:
+            raise ValueError("finCount must be > 0")
         self.__fins: list[Fin] = [
             Fin(Quaternion.fromEulerAngles(Vector3(ang, 0, 0)).rotate(Vector3(0, radialDistance, 0)) + position,
                 dragFunction,
@@ -640,15 +674,12 @@ class SpinCan(FinCan):
             )
 
     def update(self, body: RigidBody, time: float) -> None:
+        bodyRollRate = body.rotation.conjugate().rotate(body.rotVel).x
+        self.__relativeRate = self.__absoluteRate - bodyRollRate
         self.__updateFinVelocities()
         super().update(body, time)
 
-        bodyRollRate = body.rotation.conjugate().rotate(body.rotVel).x
-        previousRelativeRate = (
-            self.__relativeRate
-            if self.__hasUpdated
-            else self.__absoluteRate - bodyRollRate
-        )
+        previousRelativeRate = self.__relativeRate
         dt = max(0.0, float(time) - self.__lastUpdateTime)
 
         self.__aerodynamicTorque = sum(
@@ -710,7 +741,9 @@ class SpinCan(FinCan):
                 (fin.position - self.position).cross(fin.getForce()).x
                 for fin in self.getFins()
             )
-        totalTorque += Vector3(self.__rollCoefficient * aerodynamicTorque, 0.0, 0.0)
+        totalTorque += Vector3(
+            self.__rollCoefficient * aerodynamicTorque - self.__bearingTorque, 0.0, 0.0
+        )
         return totalTorque
 
     def logState(self, logger: Logger, prefix: str = "") -> None:
@@ -737,10 +770,10 @@ class Airbrake(Actor):
             raise TypeError("position must be of type Vector3")
         if not callable(dragFunction):
             raise TypeError("dragFunction must be callable")
-        if area <= 0:
-            raise ValueError("area must be > 0")
-        if maxAngle <= 0:
-            raise ValueError("maxAngle must be > 0")
+        if not np.isfinite(area) or area <= 0:
+            raise ValueError("area must be finite and > 0")
+        if not np.isfinite(maxAngle) or maxAngle <= 0:
+            raise ValueError("maxAngle must be finite and > 0")
 
         self.position = position
         self._bodyAngle = float(bodyAngle)
@@ -902,6 +935,7 @@ class RocketBody(AeroComponent):
 
         self._liftVec = Vector3(0.0, 0.0, 0.0)
         self._dragVec = Vector3(0.0, 0.0, 0.0)
+        self._forceBody = Vector3()
 
     def update(self, body: RigidBody, time: float) -> None:
         """Update the control actor with the given rigid body and time.
@@ -949,8 +983,11 @@ class RocketBody(AeroComponent):
             self._liftVec = Vector3(0.0, 0.0, 0.0)
             self._dragVec = Vector3(0.0, 0.0, 0.0)
 
+        self._forceBody = body.rotation.conjugate().rotate(self._liftVec + self._dragVec)
+
     def getForce(self) -> Vector3:
-        return self._liftVec + self._dragVec
+        """Return body-frame force; getLift/getDrag retain world-frame vectors."""
+        return self._forceBody
     
     def getTorque(self) -> Vector3:
         return Vector3(0.0, 0.0, 0.0)

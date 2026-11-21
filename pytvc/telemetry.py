@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import math
 import time
 from enum import Enum
 
@@ -23,8 +24,8 @@ class SimClock:
 
     def advance(self, dt: float) -> None:
         """Advance simulation time by `dt` seconds."""
-        if dt <= 0:
-            raise ValueError("dt must be greater than 0")
+        if not math.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and greater than 0")
         self._simTime += dt
 
     def reset(self) -> None:

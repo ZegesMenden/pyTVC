@@ -1,8 +1,7 @@
-import numpy as np
+import math
 from .rigidBody import Vector3, Quaternion, RigidBody
 from .actor import Actor
 from .telemetry import SimClock, Logger
-from loguru import logger
 
 class Rocket:
 
@@ -101,8 +100,8 @@ class Rocket:
             dryMass (float): The new dry mass of the rocket
         """
 
-        if dryMass <= 0:
-            raise ValueError("dryMass must be greater than 0")
+        if not math.isfinite(dryMass) or dryMass <= 0:
+            raise ValueError("dryMass must be finite and greater than 0")
 
         self._dryMass = dryMass
 
@@ -113,7 +112,7 @@ class Rocket:
             Vector3: The inertia tensor of the rocket
         """
 
-        return self._inertia
+        return self._rigidBody.inertia
     
     def setInertia(self, inertia: Vector3):
         """Sets the inertia tensor of the rocket.
@@ -125,7 +124,8 @@ class Rocket:
         if not isinstance(inertia, Vector3):
             raise TypeError("inertia must be an instance of Vector3")
 
-        self._inertia = inertia
+        self._rigidBody.inertia = inertia
+        self._inertia = self._rigidBody.inertia
 
     def getRigidBody(self) -> RigidBody:
         """Gets the rigid body of the rocket.
@@ -152,13 +152,13 @@ class Rocket:
         if not isinstance(actor, Actor):
             raise TypeError("actor must be an instance of Actor")
 
-        if actor not in self._actors:
+        if not any(existing is actor for existing in self._actors):
             resolvedName = name if name is not None else f"{type(actor).__name__}{len(self._actors)}"
             if resolvedName in self._actorNames.values():
                 raise ValueError(f"actor name <{resolvedName}> must be unique!")
 
             self._actors.append(actor)
-            self._actorPositions.append(position)
+            self._actorPositions.append(position.copy())
             self._actorNames[actor] = resolvedName
             self._actorLoggers[actor] = Logger(self._clock, resolvedName)
 
@@ -175,7 +175,7 @@ class Rocket:
         if not isinstance(actor, Actor):
             raise TypeError("actor must be an instance of Actor")
 
-        if actor not in self._actors:
+        if not any(existing is actor for existing in self._actors):
             self.addActor(actor)
 
         return actor
@@ -187,8 +187,9 @@ class Rocket:
             dt (float): The time step for the update
         """
 
-        if dt <= 0:
-            raise ValueError("dt must be greater than 0")
+        if not math.isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be finite and greater than 0")
+        self._rigidBody.validate()
 
         self._clock.advance(dt)
         currentTime = self._clock.simTime
@@ -197,23 +198,20 @@ class Rocket:
 
         for actor in self._actors:
             actor.update(self._rigidBody, currentTime)
-            if np.isnan(actor.getMass()) or np.isinf(actor.getMass()):
-                logger.error(f"Actor object {actor} has an invalid mass of {actor.getMass()}")
-            else:
-                actorMass += actor.getMass()
+            mass = actor.getMass()
+            if not math.isfinite(mass):
+                raise ValueError("actor mass must be finite")
+            actorMass += mass
 
         self._rigidBody.mass = self._dryMass + actorMass
 
         for actor, position in zip(self._actors, self._actorPositions):
-            if any([np.isnan(x) or np.isinf(x) for x in iter(actor.getForce())]):
-                logger.error(f"Actor <{actor}> returned invalid force of {actor.getForce()}")
-            else:
-                self._rigidBody.applyLocalForce(actor.getForce(), position)
-
-            if any([np.isnan(x) or np.isinf(x) for x in iter(actor.getTorque())]):
-                logger.error(f"Actor <{actor}> returned invalid torque of {actor.getForce()}")
-            else:
-                self._rigidBody.applyLocalTorque(actor.getTorque())
+            force = actor.getForce()
+            torque = actor.getTorque()
+            if any(not math.isfinite(x) for x in (*force, *torque)):
+                raise ValueError("actor force and torque must be finite")
+            self._rigidBody.applyLocalForce(force, position)
+            self._rigidBody.applyLocalTorque(torque)
 
         self._rigidBody.applyForce(Vector3(-9.806 * self._rigidBody.mass, 0, 0), Vector3(0, 0, 0))
 
@@ -222,9 +220,8 @@ class Rocket:
             self._rigidBody.velocity = Vector3(0, 0, 0)
             self._rigidBody._accel.x = max(self._rigidBody._accel.x, 0)
 
-        self._accel = self._rigidBody._accel
-
         self._rigidBody.update(dt)
+        self._accel = self._rigidBody.getAccel()
 
         if self._logging:
             self._recordState()

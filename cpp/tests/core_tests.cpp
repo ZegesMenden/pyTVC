@@ -1,5 +1,6 @@
 #include <cmath>
 #include <cstdio>
+#include <limits>
 
 #include "pytvc/actor.hpp"
 #include "pytvc/fixed_vector.hpp"
@@ -21,7 +22,10 @@ void check(bool condition, const char* message) {
 }
 
 void near_scalar(pytvc::Scalar actual, pytvc::Scalar expected, pytvc::Scalar tol, const char* message) {
-    if (std::fabs(actual - expected) > tol) {
+    const pytvc::Scalar magnitude = std::fabs(expected) > 1 ? std::fabs(expected) : 1;
+    const pytvc::Scalar rounding_tolerance = std::numeric_limits<pytvc::Scalar>::epsilon() * 32 * magnitude;
+    if (tol < rounding_tolerance) tol = rounding_tolerance;
+    if (!std::isfinite(actual) || std::fabs(actual - expected) > tol) {
         std::printf("FAIL: %s (actual=%g expected=%g)\n", message, static_cast<double>(actual), static_cast<double>(expected));
         ++failures;
     }
@@ -253,6 +257,43 @@ void test_output_sink_wrapper() {
     check(sink.c_str()[0] == 'a' && sink.c_str()[6] == 'g' && sink.c_str()[7] == '\0', "buffer output sink contents");
 }
 
+void test_dynamics_regressions() {
+    using namespace pytvc;
+    RigidBody body(Scalar(2), {Scalar(2), Scalar(3), Scalar(4)}, {}, {}, {}, {Scalar(1), Scalar(2), Scalar(3)});
+    check(ok(body.update(Scalar(0.001))), "valid asymmetric rotation step");
+    near_vec(body.rot_vel(), {Scalar(0.997), Scalar(2.002), Scalar(2.9995)}, Scalar(1e-9), "Euler gyroscopic acceleration");
+    check(body.set_mass(Scalar(0)) == Status::invalid_argument, "reject zero mass");
+    check(body.update(std::numeric_limits<Scalar>::infinity()) == Status::invalid_argument, "reject infinite dt");
+
+    RigidBody tilted(Scalar(1), {Scalar(2), Scalar(3), Scalar(4)}, {}, {},
+                     Quat::from_euler({Scalar(0), Scalar(0), kPi / Scalar(2)}), {});
+    tilted.apply_local_torque({Scalar(4), Scalar(0), Scalar(0)});
+    tilted.update(Scalar(0.1));
+    near_vec(tilted.rot_vel(), {Scalar(0), Scalar(0.2), Scalar(0)}, Scalar(1e-8), "tilted principal inertia");
+
+    MotorCurve<2> motor;
+    motor.add_point(Scalar(0), Scalar(10), Scalar(200));
+    motor.add_point(Scalar(1), Scalar(0), Scalar(50));
+    MotorMount<1, 2> mount;
+    mount.add_motor(&motor);
+    near_scalar(mount.mass(), Scalar(0.2), Scalar(1e-9), "initial motor mass");
+    mount.update(body, Scalar(0.5));
+    near_scalar(mount.force().x, Scalar(0), Scalar(1e-9), "unignited motor has zero thrust");
+    mount.ignite(0, Scalar(1));
+    mount.update(body, Scalar(0.5));
+    near_scalar(mount.mass(), Scalar(0.2), Scalar(1e-9), "scheduled motor retains mass");
+    mount.update(body, Scalar(3));
+    near_scalar(mount.mass(), Scalar(0.05), Scalar(1e-9), "motor retains final mass");
+
+    Rocket<2> rocket;
+    rocket.add_actor(&mount);
+    rocket.add_actor(&mount);
+    check(rocket.actor_count() == 1, "actor registration is idempotent");
+    rocket.step(Scalar(0.01));
+    near_vec(rocket.rigid_body().position(), {}, Scalar(1e-9), "resting rocket stays on ground");
+    near_vec(rocket.rigid_body().accel(), {}, Scalar(1e-9), "ground acceleration clamp");
+}
+
 }  // namespace
 
 int main() {
@@ -263,6 +304,7 @@ int main() {
     test_actors_and_rocket();
     test_spin_can_rotation();
     test_output_sink_wrapper();
+    test_dynamics_regressions();
 
     if (failures == 0) {
         std::printf("pytvc C++ core tests passed\n");

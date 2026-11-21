@@ -29,7 +29,7 @@ except Exception:  # pragma: no cover - fallback when numba is unavailable
     _NORMQ_SIG = None
     _AXANG_SIG = None  
 
-@njit(_ROTATE_SIG, cache=True, fastmath=True)
+@njit(_ROTATE_SIG, cache=True, fastmath=False)
 def _rotate_xyz_kernel(
     qw: float,
     qx: float,
@@ -50,7 +50,7 @@ def _rotate_xyz_kernel(
     return rx, ry, rz
 
 
-@njit(_QMUL_SIG, cache=True, fastmath=True)
+@njit(_QMUL_SIG, cache=True, fastmath=False)
 def _quat_mul_kernel(
     aw: float,
     ax: float,
@@ -69,7 +69,7 @@ def _quat_mul_kernel(
     )
 
 
-@njit(_NORMQ_SIG, cache=True, fastmath=True)
+@njit(_NORMQ_SIG, cache=True, fastmath=False)
 def _normalize_quat_kernel(
     w: float,
     x: float,
@@ -83,7 +83,7 @@ def _normalize_quat_kernel(
     return w * inv, x * inv, y * inv, z * inv
 
 
-@njit(_AXANG_SIG, cache=True, fastmath=True)
+@njit(_AXANG_SIG, cache=True, fastmath=False)
 def _axis_angle_unit_quat_kernel(
     axis_x: float,
     axis_y: float,
@@ -516,13 +516,13 @@ class Quaternion:
 
 class RigidBody:
     __slots__ = (
-        "mass",
+        "_mass",
         "inv_mass",
-        "inertia",
-        "position",
-        "velocity",
-        "rotation",
-        "rotVel",
+        "_inertia",
+        "_position",
+        "_velocity",
+        "_rotation",
+        "_rotVel",
         "_torque",
         "_accel",
         "_lastAccel",
@@ -540,7 +540,6 @@ class RigidBody:
         rotVel: Vector3,
     ) -> None:
         self.mass = mass
-        self.inv_mass = 1.0 / mass
         self.inertia = inertia
         self.position = position
         self.velocity = velocity
@@ -552,21 +551,83 @@ class RigidBody:
         self._lastAccel = Vector3()
         self._tmp1 = Vector3()
         self._tmp2 = Vector3()
+        self.validate()
+
+    @property
+    def mass(self) -> float:
+        return self._mass
+
+    @mass.setter
+    def mass(self, value: float) -> None:
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError("mass must be finite and greater than 0")
+        inverse = 1.0 / value
+        self._mass = value
+        self.inv_mass = inverse
+
+    def _store_vector(self, name: str, value: Vector3) -> None:
+        if not isinstance(value, Vector3):
+            raise TypeError("state vectors must be Vector3 objects")
+        if hasattr(self, name):
+            getattr(self, name).copy_from(value)
+        else:
+            setattr(self, name, value.copy())
+
+    @property
+    def inertia(self) -> Vector3:
+        return self._inertia
+
+    @inertia.setter
+    def inertia(self, value: Vector3) -> None:
+        if any(not math.isfinite(component) or component <= 0.0 for component in value):
+            raise ValueError("principal inertias must be finite and greater than 0")
+        self._store_vector("_inertia", value)
+
+    @property
+    def position(self) -> Vector3:
+        return self._position
+
+    @position.setter
+    def position(self, value: Vector3) -> None:
+        self._store_vector("_position", value)
+
+    @property
+    def velocity(self) -> Vector3:
+        return self._velocity
+
+    @velocity.setter
+    def velocity(self, value: Vector3) -> None:
+        self._store_vector("_velocity", value)
+
+    @property
+    def rotVel(self) -> Vector3:
+        return self._rotVel
+
+    @rotVel.setter
+    def rotVel(self, value: Vector3) -> None:
+        self._store_vector("_rotVel", value)
+
+    @property
+    def rotation(self) -> Quaternion:
+        return self._rotation
+
+    @rotation.setter
+    def rotation(self, value: Quaternion) -> None:
+        if hasattr(self, "_rotation"):
+            self._rotation.set(value.w, value.x, value.y, value.z)
+        else:
+            self._rotation = value.copy()
 
     def getAccel(self) -> Vector3:
         return self._lastAccel
 
     def applyTorque(self, torque: Vector3) -> None:
-        self._torque.x += torque.x / self.inertia.x
-        self._torque.y += torque.y / self.inertia.y
-        self._torque.z += torque.z / self.inertia.z
+        self._torque += torque
 
     def applyLocalTorque(self, torque: Vector3) -> None:
         tmp = self._tmp1
         self.rotation.rotate_into(torque, tmp)
-        self._torque.x += tmp.x / self.inertia.x
-        self._torque.y += tmp.y / self.inertia.y
-        self._torque.z += tmp.z / self.inertia.z
+        self._torque += tmp
 
     def applyForce(self, force: Vector3, position: Vector3) -> None:
         self._accel.x += force.x * self.inv_mass
@@ -584,9 +645,9 @@ class RigidBody:
         ty = pz * fx - px * fz
         tz = px * fy - py * fx
 
-        self._torque.x += tx / self.inertia.x
-        self._torque.y += ty / self.inertia.y
-        self._torque.z += tz / self.inertia.z
+        self._torque.x += tx
+        self._torque.y += ty
+        self._torque.z += tz
 
     def applyLocalForce(self, force: Vector3, position: Vector3) -> None:
         world_force = self._tmp1
@@ -610,11 +671,22 @@ class RigidBody:
         world_torque = self._tmp2
         self.rotation.rotate_xyz_into(tx, ty, tz, world_torque)
 
-        self._torque.x += world_torque.x / self.inertia.x
-        self._torque.y += world_torque.y / self.inertia.y
-        self._torque.z += world_torque.z / self.inertia.z
+        self._torque += world_torque
 
     def update(self, dt: float) -> None:
+        if not math.isfinite(dt) or dt <= 0.0:
+            raise ValueError("dt must be finite and greater than 0")
+        self.validate()
+        # Inertia contains principal moments in BODY coordinates. Angular
+        # velocity, torque accumulation, and angular acceleration are WORLD
+        # vectors. Evaluate Euler's equation at the start of this step.
+        inverse_rotation = self.rotation.conjugate()
+        omega_body = inverse_rotation.rotate(self.rotVel)
+        torque_body = inverse_rotation.rotate(self._torque)
+        momentum_body = self.inertia * omega_body
+        alpha_body = (torque_body - omega_body.cross(momentum_body)) / self.inertia
+        alpha_world = self.rotation.rotate(alpha_body)
+
         self.velocity.x += self._accel.x * dt
         self.velocity.y += self._accel.y * dt
         self.velocity.z += self._accel.z * dt
@@ -642,10 +714,20 @@ class RigidBody:
                 rw, rx, ry, rz
             )
 
-        self.rotVel.x += self._torque.x * dt
-        self.rotVel.y += self._torque.y * dt
-        self.rotVel.z += self._torque.z * dt
+        self.rotVel.x += alpha_world.x * dt
+        self.rotVel.y += alpha_world.y * dt
+        self.rotVel.z += alpha_world.z * dt
 
         self._lastAccel.copy_from(self._accel)
         self._torque.zero()
         self._accel.zero()
+
+    def validate(self) -> None:
+        """Validate live state, including inertia modified through its getter."""
+        if not math.isfinite(self.mass) or self.mass <= 0.0:
+            raise ValueError("mass must be finite and greater than 0")
+        if any(not math.isfinite(value) or value <= 0.0 for value in self.inertia):
+            raise ValueError("principal inertias must be finite and greater than 0")
+        for vector in (self.position, self.velocity, self.rotation, self.rotVel, self._accel, self._torque):
+            if any(not math.isfinite(value) for value in vector):
+                raise ValueError("rigid body state must be finite")

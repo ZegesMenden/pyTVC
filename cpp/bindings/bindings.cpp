@@ -59,15 +59,24 @@ public:
     }
 
     pytvc::Vec3 force() const override {
-        PYBIND11_OVERRIDE(pytvc::Vec3, pytvc::Actor, force);
+        py::gil_scoped_acquire gil;
+        if (py::function fn = py::get_override(this, "force")) return fn().cast<pytvc::Vec3>();
+        if (py::function fn = py::get_override(this, "getForce")) return fn().cast<pytvc::Vec3>();
+        return pytvc::Actor::force();
     }
 
     pytvc::Vec3 torque() const override {
-        PYBIND11_OVERRIDE(pytvc::Vec3, pytvc::Actor, torque);
+        py::gil_scoped_acquire gil;
+        if (py::function fn = py::get_override(this, "torque")) return fn().cast<pytvc::Vec3>();
+        if (py::function fn = py::get_override(this, "getTorque")) return fn().cast<pytvc::Vec3>();
+        return pytvc::Actor::torque();
     }
 
     pytvc::Scalar mass() const override {
-        PYBIND11_OVERRIDE(pytvc::Scalar, pytvc::Actor, mass);
+        py::gil_scoped_acquire gil;
+        if (py::function fn = py::get_override(this, "mass")) return fn().cast<pytvc::Scalar>();
+        if (py::function fn = py::get_override(this, "getMass")) return fn().cast<pytvc::Scalar>();
+        return pytvc::Actor::mass();
     }
 };
 
@@ -197,7 +206,7 @@ public:
     explicit PythonTelemetrySink(py::object callback) : callback_(callback) {}
 
     void record(const pytvc::SimSample& sample) override {
-        callback_(sample);
+        callback_(py::cast(sample, py::return_value_policy::copy));
     }
 
 private:
@@ -239,6 +248,16 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
             return self;
         }, py::return_value_policy::reference_internal)
         .def("add_scaled", &pytvc::Vec3::add_scaled, py::return_value_policy::reference_internal)
+        .def("add_div_components", [](pytvc::Vec3& self, const pytvc::Vec3& a, const pytvc::Vec3& b) -> pytvc::Vec3& {
+            if (b.x == 0 || b.y == 0 || b.z == 0) {
+                PyErr_SetString(PyExc_ZeroDivisionError, "division by zero");
+                throw py::error_already_set();
+            }
+            self.x += a.x / b.x;
+            self.y += a.y / b.y;
+            self.z += a.z / b.z;
+            return self;
+        }, py::return_value_policy::reference_internal)
         .def("mag2", &pytvc::Vec3::mag2)
         .def("len", &pytvc::Vec3::len)
         .def("norm", &pytvc::Vec3::normalized)
@@ -263,6 +282,8 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         })
         .def(py::self + py::self)
         .def(py::self - py::self)
+        .def(py::self += py::self)
+        .def(py::self -= py::self)
         .def(py::self * py::self)
         .def(py::self * pytvc::Scalar())
         .def(pytvc::Scalar() * py::self)
@@ -297,6 +318,14 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def("norm", &pytvc::Quat::normalized)
         .def("normalize_ip", &pytvc::Quat::normalize_in_place, py::return_value_policy::reference_internal)
         .def("rotate", &pytvc::Quat::rotate)
+        .def("rotate_into", [](const pytvc::Quat& self, const pytvc::Vec3& v, pytvc::Vec3& out) -> pytvc::Vec3& {
+            out = self.rotate(v);
+            return out;
+        }, py::return_value_policy::reference)
+        .def("rotate_xyz_into", [](const pytvc::Quat& self, pytvc::Scalar x, pytvc::Scalar y, pytvc::Scalar z, pytvc::Vec3& out) -> pytvc::Vec3& {
+            out = self.rotate({x, y, z});
+            return out;
+        }, py::return_value_policy::reference)
         .def("rotateSafe", &pytvc::Quat::rotate_safe)
         .def("rotate_safe", &pytvc::Quat::rotate_safe)
         .def("dot", &pytvc::Quat::dot)
@@ -335,13 +364,13 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
     m.attr("Quat") = m.attr("Quaternion");
 
     py::class_<pytvc::RigidBody>(m, "RigidBody")
-        .def(py::init<
-                 pytvc::Scalar,
-                 const pytvc::Vec3&,
-                 const pytvc::Vec3&,
-                 const pytvc::Vec3&,
-                 const pytvc::Quat&,
-                 const pytvc::Vec3&>(),
+        .def(py::init([](pytvc::Scalar mass, const pytvc::Vec3& inertia,
+                         const pytvc::Vec3& position, const pytvc::Vec3& velocity,
+                         const pytvc::Quat& rotation, const pytvc::Vec3& rot_vel) {
+                 pytvc::RigidBody body(mass, inertia, position, velocity, rotation, rot_vel);
+                 throw_on_bad(body.validate());
+                 return body;
+             }),
              py::arg("mass"),
              py::arg("inertia"),
              py::arg("position"),
@@ -352,9 +381,9 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
             throw_on_bad(self.set_mass(mass));
         })
         .def_property_readonly("inv_mass", &pytvc::RigidBody::inv_mass)
-        .def_property("inertia", [](pytvc::RigidBody& self) { return self.inertia(); }, [](pytvc::RigidBody& self, const pytvc::Vec3& inertia) {
+        .def_property("inertia", [](pytvc::RigidBody& self) -> pytvc::Vec3& { return self.inertia(); }, [](pytvc::RigidBody& self, const pytvc::Vec3& inertia) {
             throw_on_bad(self.set_inertia(inertia));
-        })
+        }, py::return_value_policy::reference_internal)
         .def_property("position", [](pytvc::RigidBody& self) -> pytvc::Vec3& { return self.position(); }, [](pytvc::RigidBody& self, const pytvc::Vec3& v) {
             self.position() = v;
         }, py::return_value_policy::reference_internal)
@@ -368,15 +397,16 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
             self.rot_vel() = v;
         }, py::return_value_policy::reference_internal)
         .def("getAccel", &pytvc::RigidBody::accel)
-        .def("applyTorque", &pytvc::RigidBody::apply_torque)
+        .def("applyTorque", &pytvc::RigidBody::apply_torque, py::arg("torque"))
         .def("apply_torque", &pytvc::RigidBody::apply_torque)
-        .def("applyLocalTorque", &pytvc::RigidBody::apply_local_torque)
+        .def("applyLocalTorque", &pytvc::RigidBody::apply_local_torque, py::arg("torque"))
         .def("apply_local_torque", &pytvc::RigidBody::apply_local_torque)
-        .def("applyForce", &pytvc::RigidBody::apply_force)
+        .def("applyForce", &pytvc::RigidBody::apply_force, py::arg("force"), py::arg("position"))
         .def("apply_force", &pytvc::RigidBody::apply_force)
-        .def("applyLocalForce", &pytvc::RigidBody::apply_local_force)
+        .def("applyLocalForce", &pytvc::RigidBody::apply_local_force, py::arg("force"), py::arg("position"))
         .def("apply_local_force", &pytvc::RigidBody::apply_local_force)
-        .def("update", &pytvc::RigidBody::update);
+        .def("validate", [](const pytvc::RigidBody& self) { throw_on_bad(self.validate()); })
+        .def("update", [](pytvc::RigidBody& self, pytvc::Scalar dt) { throw_on_bad(self.update(dt)); }, py::arg("dt"));
 
     py::class_<PyMotorCurve>(m, "MotorCurve")
         .def(py::init<>())
@@ -390,11 +420,23 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def("thrust_at", &PyMotorCurve::thrust_at)
         .def("GetThrust", &PyMotorCurve::thrust_at)
         .def("mass_at", &PyMotorCurve::mass_at)
-        .def("GetMass", &PyMotorCurve::mass_at);
+        .def("GetMass", &PyMotorCurve::mass_at)
+        .def("getAllPoints", [](const PyMotorCurve& self) {
+            py::list result;
+            for (std::size_t i = 0; i < self.size(); ++i) {
+                const auto& point = self.point(i);
+                py::dict values;
+                values["time"] = point.time;
+                values["thrust"] = point.thrust;
+                values["mass"] = point.mass;
+                result.append(values);
+            }
+            return result;
+        });
 
-    py::class_<pytvc::Actor, PyActor, std::shared_ptr<pytvc::Actor>>(m, "Actor")
+    py::class_<pytvc::Actor, PyActor, std::shared_ptr<pytvc::Actor>>(m, "Actor", py::dynamic_attr())
         .def(py::init<>())
-        .def("update", &pytvc::Actor::update)
+        .def("update", &pytvc::Actor::update, py::arg("body"), py::arg("time"))
         .def("getForce", &pytvc::Actor::force)
         .def("force", &pytvc::Actor::force)
         .def("getTorque", &pytvc::Actor::torque)
@@ -433,7 +475,7 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def(py::init<pytvc::Scalar>(), py::arg("area"));
 
     py::class_<pytvc::RollDampener, pytvc::Actor, std::shared_ptr<pytvc::RollDampener>>(m, "RollDampener")
-        .def(py::init<const pytvc::Vec3&>());
+        .def(py::init<const pytvc::Vec3&>(), py::arg("dampingCoefficient"));
 
     py::class_<PyMotorMount, pytvc::Actor, std::shared_ptr<PyMotorMount>>(m, "MotorMount")
         .def(py::init<>())
@@ -473,12 +515,11 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def("angles", &PyTVCMount::angles);
 
     py::class_<pytvc::Fin, pytvc::Actor, std::shared_ptr<pytvc::Fin>>(m, "Fin")
-        .def(py::init<
-                 const pytvc::Vec3&,
-                 const pytvc::AeroCoefficientModel*,
-                 const pytvc::PressureModel*,
-                 pytvc::Scalar,
-                 pytvc::Scalar>(),
+        .def(py::init([](const pytvc::Vec3& position, const pytvc::AeroCoefficientModel* coefficients,
+                         const pytvc::PressureModel* pressure, pytvc::Scalar area, pytvc::Scalar angle) {
+                 if (!std::isfinite(area) || area < 0) throw py::value_error("fin area must be finite and >= 0");
+                 return std::make_shared<pytvc::Fin>(position, coefficients, pressure, area, angle);
+             }),
              py::arg("position"),
              py::arg("coefficients"),
              py::arg("pressure"),
@@ -486,7 +527,11 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
              py::arg("angle"),
              py::keep_alive<1, 3>(),
              py::keep_alive<1, 4>())
-        .def_property_readonly("position", &pytvc::Fin::position)
+        .def_property("position", &pytvc::Fin::position, &pytvc::Fin::set_position)
+        .def("_get_coefficients", &pytvc::Fin::coefficients, py::return_value_policy::reference_internal)
+        .def("_set_coefficients", &pytvc::Fin::set_coefficients, py::keep_alive<1, 2>())
+        .def("setBodyAngle", &pytvc::Fin::set_body_angle)
+        .def("setAdditionalVelocityBody", &pytvc::Fin::set_additional_velocity_body)
         .def("setAngle", &pytvc::Fin::set_angle)
         .def("set_angle", &pytvc::Fin::set_angle)
         .def("getAngle", &pytvc::Fin::angle)
@@ -558,19 +603,19 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def("bearing_torque", &PySpinCan::bearing_torque);
 
     py::class_<pytvc::Airbrake, pytvc::Actor, std::shared_ptr<pytvc::Airbrake>>(m, "Airbrake")
-        .def(py::init<
-                 const pytvc::Vec3&,
-                 pytvc::Scalar,
-                 pytvc::Scalar,
-                 const pytvc::AeroCoefficientModel*,
-                 pytvc::Scalar>(),
+        .def(py::init([](const pytvc::Vec3& position, pytvc::Scalar body_angle, pytvc::Scalar area,
+                         const pytvc::AeroCoefficientModel* coefficients, pytvc::Scalar max_angle) {
+                 if (!std::isfinite(area) || area <= 0 || !std::isfinite(max_angle) || max_angle <= 0)
+                     throw py::value_error("airbrake area and maximum angle must be finite and > 0");
+                 return std::make_shared<pytvc::Airbrake>(position, body_angle, area, coefficients, max_angle);
+             }),
              py::arg("position"),
              py::arg("bodyAngle"),
              py::arg("area"),
              py::arg("coefficients"),
              py::arg("maxAngle") = pytvc::Scalar(60) * pytvc::kPi / pytvc::Scalar(180),
              py::keep_alive<1, 5>())
-        .def_property_readonly("position", &pytvc::Airbrake::position)
+        .def_property("position", &pytvc::Airbrake::position, &pytvc::Airbrake::set_position)
         .def("setAngle", &pytvc::Airbrake::set_angle)
         .def("set_angle", &pytvc::Airbrake::set_angle)
         .def("getAngle", &pytvc::Airbrake::angle)
@@ -578,7 +623,8 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def("getBodyAngle", &pytvc::Airbrake::body_angle)
         .def("body_angle", &pytvc::Airbrake::body_angle)
         .def("getLastDrag", &pytvc::Airbrake::last_drag)
-        .def("last_drag", &pytvc::Airbrake::last_drag);
+        .def("last_drag", &pytvc::Airbrake::last_drag)
+        .def("_has_aero_sample", &pytvc::Airbrake::has_aero_sample);
 
     py::class_<PyAirbrakeCan, pytvc::Actor, std::shared_ptr<PyAirbrakeCan>>(m, "AirbrakeCan")
         .def(py::init<>())
@@ -604,8 +650,9 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def("brake_count", &PyAirbrakeCan::brake_count)
         .def("getAirbrakes", [](PyAirbrakeCan& self) {
             py::list brakes;
+            py::object parent = py::cast(&self, py::return_value_policy::reference);
             for (std::size_t i = 0; i < self.brake_count(); ++i) {
-                brakes.append(py::cast(&self.brake(i), py::return_value_policy::reference));
+                brakes.append(py::cast(&self.brake(i), py::return_value_policy::reference_internal, parent));
             }
             return brakes;
         })
@@ -631,6 +678,9 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
              py::keep_alive<1, 3>(),
              py::keep_alive<1, 4>(),
              py::keep_alive<1, 5>())
+        .def_property("position", &pytvc::RocketBody::position, &pytvc::RocketBody::set_position)
+        .def("_get_coefficients", &pytvc::RocketBody::coefficients, py::return_value_policy::reference_internal)
+        .def("_set_coefficients", &pytvc::RocketBody::set_coefficients, py::keep_alive<1, 2>())
         .def("getLift", &pytvc::RocketBody::lift)
         .def("lift", &pytvc::RocketBody::lift)
         .def("getDrag", &pytvc::RocketBody::drag)
@@ -651,13 +701,13 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
         .def(py::init<py::object>(), py::keep_alive<1, 2>());
 
     py::class_<PyRocket>(m, "Rocket")
-        .def(py::init<
-                 pytvc::Scalar,
-                 const pytvc::Vec3&,
-                 const pytvc::Vec3&,
-                 const pytvc::Vec3&,
-                 const pytvc::Quat&,
-                 const pytvc::Vec3&>(),
+        .def(py::init([](pytvc::Scalar dry_mass, const pytvc::Vec3& inertia,
+                         const pytvc::Vec3& position, const pytvc::Vec3& velocity,
+                         const pytvc::Quat& rotation, const pytvc::Vec3& rot_vel) {
+                 PyRocket rocket(dry_mass, inertia, position, velocity, rotation, rot_vel);
+                 throw_on_bad(rocket.rigid_body().validate());
+                 return rocket;
+             }),
              py::arg("dryMass"),
              py::arg("inertia"),
              py::arg("position"),
@@ -665,6 +715,12 @@ PYBIND11_MODULE(_pytvc_cpp, m) {
              py::arg("rotation"),
              py::arg("rotVel"))
         .def("time", &PyRocket::time)
+        .def("_set_time", [](PyRocket& self, pytvc::Scalar time) { throw_on_bad(self.set_time(time)); })
+        .def("getAccel", [](const PyRocket& self) { return self.rigid_body().accel(); })
+        .def("getInertia", [](PyRocket& self) -> pytvc::Vec3& { return self.rigid_body().inertia(); }, py::return_value_policy::reference_internal)
+        .def("setInertia", [](PyRocket& self, const pytvc::Vec3& inertia) {
+            throw_on_bad(self.rigid_body().set_inertia(inertia));
+        })
         .def("getDryMass", &PyRocket::dry_mass)
         .def("dry_mass", &PyRocket::dry_mass)
         .def("setDryMass", [](PyRocket& self, pytvc::Scalar dry_mass) {
