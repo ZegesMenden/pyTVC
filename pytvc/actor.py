@@ -7,6 +7,22 @@ from loguru import logger
 
 class Actor:
 
+    _capture_force_history = True
+
+    def setForceHistoryEnabled(self, enabled: bool) -> None:
+        """Toggle future force-history capture without changing current forces.
+
+        Existing history is retained. Container actors apply the setting to
+        their current children. Defaults to enabled for compatibility.
+        """
+        self._capture_force_history = bool(enabled)
+        if isinstance(self, FinCan):
+            for fin in self.getFins():
+                fin.setForceHistoryEnabled(enabled)
+        elif isinstance(self, AirbrakeCan):
+            for brake in self.getAirbrakes():
+                brake.setForceHistoryEnabled(enabled)
+
     def __init__(self):
         pass
 
@@ -455,8 +471,9 @@ class Fin(AeroComponent):
         self._lastLiftBody = Vector3()
         self._lastDragBody = Vector3()
         if self._area == 0.0:
-            self.liftForces.append(Vector3())
-            self.dragForces.append(Vector3())
+            if self._capture_force_history:
+                self.liftForces.append(Vector3())
+                self.dragForces.append(Vector3())
             return
 
         # TODO: add Reynolds number based lookup instead of fixed CL/CD callbacks.
@@ -481,8 +498,9 @@ class Fin(AeroComponent):
         finVelocity = finRotation.conjugate().rotate(bodyVelocity)
         flowSpeed = abs(finVelocity)
         if flowSpeed == 0:
-            self.liftForces.append(Vector3())
-            self.dragForces.append(Vector3())
+            if self._capture_force_history:
+                self.liftForces.append(Vector3())
+                self.dragForces.append(Vector3())
             return
     
         # print(finVelocity)
@@ -524,8 +542,9 @@ class Fin(AeroComponent):
         totalForcesFinFrame = lift + drag
         totalForcesBodyFrame = finRotation.rotate(totalForcesFinFrame)
 
-        self.liftForces.append(bodyLift)
-        self.dragForces.append(bodyDrag)
+        if self._capture_force_history:
+            self.liftForces.append(bodyLift)
+            self.dragForces.append(bodyDrag)
         self._lastLiftBody = bodyLift
         self._lastDragBody = bodyDrag
         
@@ -834,7 +853,8 @@ class Airbrake(Actor):
         dragFinFrame = dragDirection * dragMag
         dragBodyFrame = brakeRotation.rotate(dragFinFrame)
 
-        self.dragForces.append(dragBodyFrame)
+        if self._capture_force_history:
+            self.dragForces.append(dragBodyFrame)
         self.__lastDrag = dragBodyFrame
         self.__force = dragBodyFrame
 

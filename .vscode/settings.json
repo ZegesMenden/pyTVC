@@ -8,5 +8,12 @@
     ],
     "python.testing.pytestEnabled": false,
     "python.testing.unittestEnabled": true,
-    "cmake.sourceDirectory": "C:/Users/camku/Documents/vscode/pyTVC/cpp"
+    "cmake.sourceDirectory": "C:/Users/camku/Documents/vscode/pyTVC/cpp",
+    "python-envs.pythonProjects": [
+        {
+            "path": ".",
+            "envManager": "ms-python.python:system",
+            "packageManager": "ms-python.python:pip"
+        }
+    ]
 }

@@ -14,6 +14,8 @@
 
 namespace py = pybind11;
 
+#include "telemetry_capture.hpp"
+
 namespace {
 
 using PyMotorCurve = pytvc::MotorCurve<1024>;
@@ -218,6 +220,7 @@ private:
 PYBIND11_MODULE(_pytvc_cpp, m) {
     m.doc() = "Host-only Python bindings for the embedded pyTVC C++ core";
     m.attr("SCALAR_DOUBLE") = py::bool_(PYTVC_SCALAR_DOUBLE != 0);
+    bind_telemetry_capture(m);
 
     py::enum_<pytvc::Status>(m, "Status")
         .value("ok", pytvc::Status::ok)

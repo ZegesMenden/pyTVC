@@ -45,6 +45,7 @@ try:
         Status,
         TVCMount,
         TelemetrySink,
+        TelemetryCapturePlan,
         Vec3,
         Vector3,
     )
@@ -90,6 +91,7 @@ __all__ = [
     "Status",
     "TVCMount",
     "TelemetrySink",
+    "TelemetryCapturePlan",
     "Vec3",
     "Vector3",
     "Logger", "SimClock", "LogEntry", "LogFormat", "LogTrace",

@@ -8,8 +8,7 @@ import math
 
 from . import _pytvc_cpp as native
 from .motor import Motor as PythonMotor
-from .rigidBody import Quaternion as PythonQuaternion
-from .rocket import Rocket as PythonRocket
+from ._rocket_logging import RocketLogging
 from .telemetry import Logger, SimClock
 
 
@@ -322,7 +321,23 @@ native.Fin.dragForces = property(lambda self: self.__dict__.setdefault("_drag_hi
 native.Airbrake.dragForces = property(lambda self: self.__dict__.setdefault("_drag_history", []))
 
 
+def _set_force_history(self, enabled):
+    self._capture_force_history = bool(enabled)
+    if isinstance(self, native.FinCan):
+        for fin in self.getFins():
+            fin.setForceHistoryEnabled(enabled)
+    elif isinstance(self, native.AirbrakeCan):
+        for brake in self.getAirbrakes():
+            brake.setForceHistoryEnabled(enabled)
+
+
+native.Actor._capture_force_history = True
+native.Actor.setForceHistoryEnabled = _set_force_history
+
+
 def _capture_history(actor):
+    if not actor._capture_force_history:
+        return
     if isinstance(actor, native.Fin):
         actor.liftForces.append(actor.last_lift_body().copy())
         actor.dragForces.append(actor.last_drag_body().copy())
@@ -377,11 +392,11 @@ class Rocket(native.Rocket):
         self._rigidBody = self.getRigidBody()
         self._accel = self.getAccel()
 
-    getClock = PythonRocket.getClock
-    enableLogging = PythonRocket.enableLogging
-    isLogging = PythonRocket.isLogging
-    getLog = PythonRocket.getLog
-    _recordState = PythonRocket._recordState
+    getClock = RocketLogging.getClock
+    enableLogging = RocketLogging.enableLogging
+    isLogging = RocketLogging.isLogging
+    getLog = RocketLogging.getLog
+    _recordState = RocketLogging._recordState
 
     def addActor(self, actor, position=None, name=None):
         if not isinstance(actor, native.Actor):
@@ -415,10 +430,14 @@ class Rocket(native.Rocket):
 
 
 def _from_rotation_matrix(matrix):
+    from .rigidBody import Quaternion as PythonQuaternion
+
     return native.Quaternion(*PythonQuaternion.fromRotationMatrix(matrix))
 
 
 def _to_axis_angle(self):
+    from .rigidBody import Quaternion as PythonQuaternion
+
     axis, angle = PythonQuaternion(*self).toAxisAngle()
     return native.Vector3(*axis), angle
 

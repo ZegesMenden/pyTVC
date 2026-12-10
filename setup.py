@@ -35,7 +35,8 @@ ext_modules = [
     Pybind11Extension(
         "pytvc._pytvc_cpp",
         sources=[str(Path("cpp") / "bindings" / "bindings.cpp")],
-        depends=[str(path) for path in (Path("cpp") / "include").rglob("*.hpp")],
+        depends=[str(path) for path in (Path("cpp") / "include").rglob("*.hpp")]
+                + [str(Path("cpp") / "bindings" / "telemetry_capture.hpp")],
         language="c++",
     )
 ]

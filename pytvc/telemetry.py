@@ -6,7 +6,10 @@ import math
 import time
 from enum import Enum
 
-from .rigidBody import Vector3, Quaternion
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .rigidBody import Vector3, Quaternion
 
 
 class SimClock:
